@@ -53,7 +53,7 @@ def main():
         bw[name] = per_seed; P("bw", name, per_seed)
     R["bw_slo_seeds"] = bw
 
-    # 2) shared pool: reads+writes vs reads only (Llama-3.1-70B, C=32)
+    # 2) shared pool: reads+writes vs reads only (Llama-3.1-70B, seed-0 C*)
     name = "Llama-3.1-70B"; m, d = MODELS[name], DEPLOY[name]; g = d["gpus"]
     pre = _prep(m, sess, g, 0.03); c = cstar[name][0]
     pool = []

@@ -23,6 +23,7 @@ class Model:
     global_layers: int = -1   # layers with full attention (-1 = all)
     max_ctx: int = 131072
     elem_bytes: int = BF16
+    v_head_dim: int = 0        # value head dim if different from head_dim (MLA: 128)
     local_params: float = 0.0  # DP-attention MLA: active params run on the session's GPU
 
     def _full_layers(self) -> int:
@@ -78,19 +79,22 @@ class Model:
         return 2.0 * self.active_params * ctx
 
     def attn_flops(self, ctx):
-        """Causal attention score/value FLOPs: 2*d_q*c^2 per global layer and
-        4*d_q*(c*w - w^2/2), w=min(c,W), per sliding-window layer."""
+        """Causal attention FLOPs. Per (query, key) pair QK^T costs 2*h*d_qk and
+        AV costs 2*h*d_v; a causal global layer has ~c^2/2 pairs and a
+        sliding-window layer c*w - w^2/2 pairs, w = min(c, W). With
+        d_qk = d_v = d this is 2*h*d*c^2 per global layer."""
         import numpy as np
         ctx = np.minimum(np.asarray(ctx, dtype=float), self.max_ctx)
-        d = self.q_heads * self.head_dim
+        dv = self.v_head_dim or self.head_dim
+        per_pair = 2.0 * self.q_heads * (self.head_dim + dv)   # QK^T + AV
         full = self._full_layers()
         local = self.layers - full
         # causal: sum_{i<L} i ~ L^2/2 ; QK^T and AV each 2*d flops per pair
-        attn = full * 2.0 * d * ctx ** 2
+        attn = full * per_pair * ctx ** 2 / 2.0
         if local:
             w = np.minimum(ctx, self.window)
             pairs = ctx * w - w ** 2 / 2.0       # banded causal pairs
-            attn = attn + local * 4.0 * d * pairs
+            attn = attn + local * per_pair * pairs
         return attn
 
     def bytes_per_token_at(self, ctx) -> float:
@@ -105,12 +109,12 @@ MODELS = {
     "Llama-3.1-405B": Model("Llama-3.1-405B", "GQA", 126, 8, 128, 405e9, 128),
     "Qwen3-235B-A22B": Model("Qwen3-235B-A22B", "GQA+MoE", 94, 4, 128, 22e9, 64),
     # MLA: kv_lora_rank 512 + qk_rope_head_dim 64 cached per layer per token.
-    # q_heads*head_dim for attention FLOPs: 128 heads x (128 nope + 64 rope) = 192.
+    # Attention FLOPs: 128 heads, QK^T over 192 dims (128 nope + 64 rope), AV over 128.
     # local_params: attention projections (11.4B), 3 dense FFN layers (1.2B),
     # shared experts (2.6B) and LM head (0.9B) run on the session's GPU; the
     # 8 routed experts per token (20.4B) are expert-parallel.
     "DeepSeek-V3": Model("DeepSeek-V3", "MLA+MoE", 61, 0, 192, 37e9, 128,
-                         mla_dim=576, local_params=16.1e9),
+                         mla_dim=576, v_head_dim=128, local_params=16.1e9),
     # Gemma 3 27B: 5 local (window 1024) : 1 global; 62 layers -> 10 global.
     "Gemma-3-27B": Model("Gemma-3-27B", "SWA 5:1", 62, 16, 128, 27e9, 32,
                          window=1024, global_layers=10),
