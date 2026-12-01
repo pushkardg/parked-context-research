@@ -171,6 +171,28 @@ python scripts/cross_workload.py --traj data/sessions_claude-45sonnet-10132025.j
 `reproduce.sh` runs the cross-workload analysis whenever
 `data/sessions_openhands.json.gz` exists.
 
+The paper's second workload is one run from that dataset:
+`outputs/SWE-bench_Lite-test/CodeActAgent/claude-3-5-sonnet-20241022_maxiter_100_N_v2.1-no-hint/output.jsonl`
+(OpenHands CodeAct 2.1, Claude 3.5 Sonnet, SWE-bench Lite, at most 100
+iterations). Reduction details:
+
+- **Selection:** every task in the file (300), resolved or not; a task with
+  fewer than two agent steps would be dropped (none were).
+- **Steps:** one LLM response is one step; tool calls issued in the same
+  response (same `tool_call_metadata.model_response.id`) form one step.
+- **Pauses:** from the step's first action timestamp to the latest timestamp
+  of the observations whose `cause` is one of its actions. The action event is
+  written after the model responds, so the interval excludes model time.
+  Actions that run no tool (`message`, `finish`, `think`, ...) contribute no
+  pause; a step with no timed observation gets pause 0; the last step's pause
+  is 0. Older pair-format histories match an action with the next observation.
+- **Tokens:** context = `prompt_tokens + completion_tokens` from the response's
+  `usage`; output = `completion_tokens`; new tokens = the increase in prompt
+  tokens. Where usage is missing, text length / 4 is used instead.
+- `python scripts/fetch_openhands.py --file <path>` prints how many steps have
+  timing and usage; `tests/test_replay.py::test_openhands_parser` checks the
+  parser on a synthetic file.
+
 ## GPU calibration
 
 `scripts/gpu_calibrate.py` measures host-to-device and device-to-host copies of

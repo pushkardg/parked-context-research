@@ -102,8 +102,9 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
     trace: also return raw stalls and occupancy events (for tests).
     stripe: MLA (data-parallel attention) only, in-order engine only. A parked
     latent is split over `stripe` GPUs' links: an offload first scatters
-    (stripe-1)/stripe of it from the owning GPU over NVLink (gather_gbs,
-    effective, serialized per owning GPU), then all stripe links write their
+    (stripe-1)/stripe of it from the owning GPU over NVLink (gather_gbs
+    effective, the owner's port shared by all parts; each GPU's NVLink ingress
+    and egress carry one scatter or gather at a time), then all stripe links write their
     parts in parallel; a reload reads the parts in parallel and then gathers
     them to the owner. Helper GPUs hold their part in HBM while it moves.
     oracle_thresh: replaces the TTL with an offline oracle that knows each
@@ -182,7 +183,10 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
 
     # ---------------- analytic engine (link FIFO, optional FIFO pool) --------
     d2h_free = np.full(nq, -warm - 1.0); h2d_free = np.full(nq, -warm - 1.0)
-    nvl_free = np.full(nq, -warm - 1.0)       # owner GPU's NVLink port (scatter/gather)
+    # NVLink ports per GPU, one FIFO each way: a scatter occupies the owner's
+    # egress and every helper's ingress; a gather occupies the owner's ingress
+    # and every helper's egress, so no port carries two copies at once.
+    nvl_in = np.full(nq, -warm - 1.0); nvl_out = np.full(nq, -warm - 1.0)
     poolf = [-warm - 1.0]
     K = max(1, min(int(stripe), nq)) if dp else 1
 
@@ -351,7 +355,7 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
                 continue
             t0 = t
             if K > 1:                             # scatter parts to helper GPUs first
-                t0 = max(t, nvl_free[q])
+                t0 = max([t, nvl_out[q]] + [nvl_in[x] for x in lanes(q)[1:]])
             start = max([t0] + [d2h_free[x] for x in lanes(q)]
                         + [poolf[0] if (pbw and not pool_reads_only) else -1e18])
             if start >= tr:                       # never started: cancel
@@ -361,7 +365,9 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
             hs = t0                               # helpers receive their parts from here
             if K > 1:
                 sg = B[k] * (1 - 1 / K) / gbw
-                nvl_free[q] = t0 + sg
+                nvl_out[q] = t0 + sg
+                for x in lanes(q)[1:]:
+                    nvl_in[x] = t0 + sg
                 t0 = t0 + sg
             start, fin = transfer(d2h_free, q, t0, L, read=False)
             if fin > tr:                          # tool returned first: abort
@@ -409,8 +415,11 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
                 busy(x, rs, rf)
             hold(off_ev, host_start, rf, B[k])
             if K > 1:                             # gather the parts on the owning GPU
-                gs = max(rf, nvl_free[q]); gf = gs + B[k] * (1 - 1 / K) / gbw
-                nvl_free[q] = gf
+                gs = max([rf, nvl_in[q]] + [nvl_out[x] for x in lanes(q)[1:]])
+                gf = gs + B[k] * (1 - 1 / K) / gbw
+                nvl_in[q] = gf
+                for x in lanes(q)[1:]:
+                    nvl_out[x] = gf
                 helpers_hold(q, rs, gf, B[k] / K)
                 rf = gf
             v = per_gpu(B[k])

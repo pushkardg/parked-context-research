@@ -278,3 +278,18 @@ def test_openhands_parser(tmp_path):
     assert np.allclose(s["ctx"], [1050, 1530, 1610])
     assert np.allclose(s["new"], [1000, 500, 100])
     assert stats == dict(steps=3, timed=2, usage=3)
+
+
+def test_nvlink_ports_serialize_overlapping_gathers():
+    # Two DeepSeek-V3 sessions on GPUs 0 and 1, striped over 4 links, share
+    # helper GPUs (1-3 and 2-4). Their gathers cannot overlap on a shared
+    # helper's egress or on an owner's ingress, so the second finishes one
+    # gather later than the first.
+    B, K = 2 * GB, 4
+    pre = [sess([B, B], [1, 1], [10, 0])]
+    r = run(DS, pre, 2, 2.0, 16, 64, stripe=K, gather_gbs=360)
+    first = np.sort(r["_stalls"][:2])
+    host = B / K / (64 * GB * EFF); g = B * (1 - 1 / K) / (360 * GB)
+    # both slots share lanes 1-3, so their host reads also queue
+    assert first[0] == pytest.approx(host + g, rel=1e-9)
+    assert first[1] >= first[0] + g - 1e-12

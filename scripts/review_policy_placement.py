@@ -9,7 +9,9 @@
    workload fixed and stripe each parked latent over K = 1, 2, 4, 8, 16 GPUs'
    links (scatter/gather over NVLink at 360 GB/s effective). Reports p99
    stall at C*, HBM p99 (helpers hold parts in flight), and the smallest
-   tested effective per-link bandwidth meeting a 100 ms p99 resume stall.
+   tested effective per-link bandwidth meeting a 100 ms p99 resume stall,
+   plus maximum HBM and the time above the KV budget, since helper GPUs hold
+   parts in flight. Each GPU's NVLink ingress and egress are separate FIFOs.
 
   python scripts/review_policy_placement.py --traj data/sessions_claude-45sonnet-10132025.json.gz \
       --prev out/results_review.json --out out
@@ -77,14 +79,17 @@ def main():
         rows = []
         for sd in SEEDS:
             c = prov[name]["runs"][sd]["c_ttl"]
-            r = replay(m, sess, c, TTL, g, HOST.bw_gbs, seed=sd, horizon=a.horizon, prep=pre, stripe=K)
+            r = replay(m, sess, c, TTL, g, HOST.bw_gbs, seed=sd, horizon=a.horizon, prep=pre, stripe=K,
+                       budget_gb=budget)
             hit = None
             for b in BW_GRID:
                 if replay(m, sess, c, TTL, g, b / EFF, seed=sd, horizon=a.horizon, prep=pre,
                           stripe=K)["stall_p99_ms"] <= SLO:
                     hit = b; break
             rows.append(dict(c=c, stall_p99_ms=r["stall_p99_ms"], stall_p50_ms=r["stall_p50_ms"],
-                             hbm_p99_gb=r["hbm_p99_gb"], over_budget=r["hbm_p99_gb"] > budget,
+                             hbm_p99_gb=r["hbm_p99_gb"], hbm_max_gb=r["hbm_max_gb"],
+                             frac_over_budget=r["frac_time_over_budget"],
+                             over_budget=r["hbm_p99_gb"] > budget,
                              bw_slo=hit))
         place[str(K)] = rows
         print("stripe", K, "stall", [round(x["stall_p99_ms"]) for x in rows],

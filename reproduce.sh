@@ -6,7 +6,9 @@ set -e
 python -m pytest -q tests                                     # simulator correctness tests
 T=data/sessions_claude-45sonnet-10132025.json.gz
 OUT=${1:-out}
-python scripts/run_all.py          --traj "$T" --out "$OUT"   # Table 1, Figs 1-3, time-averaged TTL sweep
+O=data/sessions_openhands.json.gz                             # second workload (scripts/fetch_openhands.py)
+OTHER=""; [ -f "$O" ] && OTHER="--other $O"
+python scripts/run_all.py          --traj "$T" --out "$OUT" $OTHER   # Table 1, Fig. 1
 python scripts/review_analyses.py  --traj "$T" --out "$OUT"   # Table 2, Table 3a, bootstrap CIs
 python scripts/review_extra.py     --traj "$T" --out "$OUT"   # per-seed thresholds, Table 3b, sensitivities
 python scripts/review_cancel_pool.py --traj "$T" --prev "$OUT/results_review.json" --out "$OUT"
@@ -14,7 +16,6 @@ python scripts/review_sensitivity.py --traj "$T" --prev "$OUT/results_review.jso
 python scripts/verify_concurrency.py --traj "$T" --out "$OUT"   # C* search vs exhaustive scan
 python scripts/review_policy_placement.py --traj "$T" --prev "$OUT/results_review.json" --out "$OUT"   # TTL vs oracle, MLA striping
 python scripts/fig_policy_placement.py --out "$OUT"           # Fig. 2
-O=data/sessions_openhands.json.gz                             # optional second workload (scripts/fetch_openhands.py)
 if [ -f "$O" ]; then python scripts/cross_workload.py --traj "$T" --other openhands="$O" --out "$OUT"; fi
 python scripts/make_tables.py --out "$OUT"                     # final Table 2 and Table 3b rows, as printed
 echo "Results in $OUT/"

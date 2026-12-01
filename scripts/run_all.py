@@ -51,6 +51,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--traj"); ap.add_argument("--limit", type=int)
     ap.add_argument("--out", default="out")
+    ap.add_argument("--other", help="second workload (.json.gz) overlaid on Fig. 1")
     a = ap.parse_args()
     figdir = os.path.join(a.out, "figs"); os.makedirs(figdir, exist_ok=True)
     R = {}
@@ -106,7 +107,14 @@ def main():
 
     fig, ax = plt.subplots(1, 2, figsize=(W1, 1.45))
     xs = np.sort(Pp); ccdf = 1 - np.arange(len(xs)) / len(xs)
-    ax[0].loglog(xs, ccdf, color=C[0]); ax[0].set_xlim(1e-2, None)
+    ax[0].loglog(xs, ccdf, color=C[0], label="SWE-agent"); ax[0].set_xlim(1e-2, None)
+    if a.other:                                   # overlay a second workload
+        B2, P2, *_ = flatten(m, load_sessions_json(a.other), g, TPOT)
+        k2 = P2 > 0; B2, P2 = B2[k2], P2[k2]
+        x2 = np.sort(P2); ax[0].loglog(x2, 1 - np.arange(len(x2)) / len(x2), color=C[1], ls="--", label="OpenHands")
+        o2 = np.argsort(-P2); s2 = np.cumsum((B2 * P2)[o2]) / (B2 * P2).sum()
+        ax[1].plot(100 * np.arange(1, len(o2) + 1) / len(o2), 100 * s2, color=C[1], ls="--")
+        ax[0].legend(loc="lower left", frameon=False, handlelength=1.6, borderaxespad=0.1)
     ax[0].set_xlabel("Tool-call pause (s)"); ax[0].set_ylabel("P(pause > x)")
     ax[0].set_title("(a) Pause CCDF", fontsize=7, color=INK)
     ax[1].plot(100 * ev, 100 * share, color=C[0])
