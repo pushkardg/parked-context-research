@@ -9,4 +9,5 @@ python scripts/run_all.py          --traj "$T" --out "$OUT"   # Table 1, Figs 1-
 python scripts/review_analyses.py  --traj "$T" --out "$OUT"   # Table 2, Table 3a, bootstrap CIs
 python scripts/review_extra.py     --traj "$T" --out "$OUT"   # per-seed thresholds, Table 3b, sensitivities
 python scripts/review_cancel_pool.py --traj "$T" --prev "$OUT/results_review.json" --out "$OUT"
+python scripts/make_tables.py --out "$OUT"                     # final Table 2 and Table 3b rows, as printed
 echo "Results in $OUT/"

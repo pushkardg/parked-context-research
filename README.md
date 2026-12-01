@@ -72,6 +72,11 @@ every number, table and figure in the letter (about 20 minutes on a laptop):
 sh reproduce.sh out
 ```
 
+The last step, `scripts/make_tables.py`, writes `table_provision.tex` and
+`table_pool.tex` exactly as printed in the letter (Table 2 with per-seed
+bandwidth thresholds; Table 3b with in-order and fluid pools). Reference
+outputs from a full run are committed in `out/`.
+
 ## Contention-aware provisioning
 
 `kvpark/replay.py` is an event-driven replay with per-link FIFO transfer queues
