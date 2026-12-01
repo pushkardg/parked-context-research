@@ -25,6 +25,9 @@ kvpark/
   hw.py          model configs, memory tiers, reload/recompute and break-even models
   workload.py    SWE-agent .traj parser, reduced-trace loader, calibrated synthetic workload
   sim.py         TTL park-or-offload replay and closed-loop occupancy timeline
+  replay.py      event-driven, contention-aware replay used for every provisioning result
+tests/
+  test_replay.py deterministic simulator correctness tests (pytest)
 scripts/
   run_all.py     produces all figures (PDF), table_models.tex and results.json
   reduce_traj.py shrinks raw .traj files to compact per-step records (.json.gz)
@@ -66,7 +69,8 @@ python scripts/run_all.py --traj data/sessions_claude45.json.gz --out out
 ## Reproduce the paper
 
 With the reduced trace file in `data/` (see above), one command regenerates
-every number, table and figure in the letter (about 20 minutes on a laptop):
+every number, table and figure in the letter (about 10 minutes on a laptop).
+It runs the simulator tests first and stops if any fail:
 
 ```bash
 sh reproduce.sh out
@@ -76,6 +80,36 @@ The last step, `scripts/make_tables.py`, writes `table_provision.tex` and
 `table_pool.tex` exactly as printed in the letter (Table 2 with per-seed
 bandwidth thresholds; Table 3b with in-order and fluid pools). Reference
 outputs from a full run are committed in `out/`.
+
+## Simulator correctness
+
+```bash
+pip install pytest
+python -m pytest -q tests
+```
+
+The tests build small synthetic sessions whose results can be computed by
+hand and check the replay against them: a single uncontended reload, two
+simultaneous reloads queueing in order, a tool return before the TTL, a return
+during an offload (aborted or run to completion), a return before a queued
+offload starts, caches parked or in flight at the simulation horizon, a
+saturated shared pool (in-order and fluid), an unlimited pool matching
+independent links, the in-order and fluid engines agreeing without a pool,
+replicated GQA shard volumes, MLA data-parallel per-GPU occupancy, HBM and host
+buffers reserved at copy start, memory
+conservation on a random workload, per-transfer setup latency, and the
+concurrency search against an exhaustive scan.
+
+`scripts/verify_concurrency.py` repeats the last check on the real trace: for
+every model, seed and policy it replays every concurrency up to C*+10 and
+writes `concurrency_check.json` (the search matches the exhaustive scan in all
+70 cases).
+
+Two replay details matter for these checks. Each session slot draws from its
+own random stream, seeded by (seed, slot), so adding a slot leaves the others
+unchanged and occupancy across concurrencies is compared on paired draws.
+No new step starts after the horizon, but pauses that began earlier are still
+resolved, so caches parked or in flight at the horizon are counted until it.
 
 ## Contention-aware provisioning
 
@@ -103,8 +137,39 @@ mean/p95/p99/p99.9/max occupancy, usable-HBM sensitivity, the share of all
 tool returns over 100 ms, per-seed pool thresholds (in-order and fluid), TPOT
 and token-count sensitivity, and a 128k-context feasibility check.
 `scripts/review_cancel_pool.py` compares aborting an in-flight offload with
-letting it finish (`preempt_inflight=False`) and checks a 352 GB/s shared pool
-across seeds.
+letting it finish (`preempt_inflight=False`) and reports per-seed p99 stalls
+for shared pools of 320--512 GB/s. `scripts/review_sensitivity.py` replays every
+model at its C* with link efficiency 0.5--0.9 and a fixed per-transfer setup
+latency of 0--500 us (`setup_s`).
+
+## Policy frontier and controlled placement
+
+`scripts/review_policy_placement.py` compares TTL parking with an offline
+oracle that knows each pause's length (`oracle_thresh`: offload at the start
+of every pause longer than the threshold), with and without prefetch
+(`prefetch=True`: the reload lands as the tool returns), for Llama-3.1-70B. It
+also holds DeepSeek-V3 and the workload fixed and stripes each parked latent
+over 1-16 GPUs' links (`stripe`, scatter/gather over NVLink at `gather_gbs`).
+`scripts/fig_policy_placement.py` draws Fig. 2 from its output.
+
+## Second workload (OpenHands)
+
+`kvpark/openhands.py` parses OpenHands evaluation output (`output.jsonl`):
+tool pauses come from event timestamps (first action of an LLM response to the
+last observation answering it) and tokens from the response's usage. To fetch
+and reduce a run from the public `OpenHands/openhands-evaluation-outputs`
+dataset (needs access to huggingface.co):
+
+```bash
+pip install huggingface_hub
+python scripts/fetch_openhands.py --list --pattern claude
+python scripts/fetch_openhands.py --file <path from the list> --out data/sessions_openhands.json.gz
+python scripts/cross_workload.py --traj data/sessions_claude-45sonnet-10132025.json.gz \
+    --other openhands=data/sessions_openhands.json.gz --out out
+```
+
+`reproduce.sh` runs the cross-workload analysis whenever
+`data/sessions_openhands.json.gz` exists.
 
 ## GPU calibration
 
@@ -127,6 +192,7 @@ python scripts/gpu_calibrate.py
   session's KV lives on one GPU and reloads over one link.
 - **Tier bandwidths** are nominal per-direction figures, scaled by `EFF = 0.8`.
 - **Recompute** assumes 989 TFLOP/s BF16 dense at 50% utilization; decode uses a fixed TPOT of 30 ms.
+  Attention FLOPs count QK^T and AV separately, so MLA (key width 192, value width 128) is not overcounted.
 
 ## License
 
