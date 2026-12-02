@@ -293,3 +293,26 @@ def test_nvlink_ports_serialize_overlapping_gathers():
     # both slots share lanes 1-3, so their host reads also queue
     assert first[0] == pytest.approx(host + g, rel=1e-9)
     assert first[1] >= first[0] + g - 1e-12
+
+
+def test_overlap_hides_reload_behind_prefill():
+    B = 8 * GB
+    t = link_s(B / 8, 64)
+    D = np.array([1.0, 1.0])
+    for fp, expect in [(t / 2, t / 2), (2 * t, 0.0)]:
+        pre = [(np.array([B, B]), np.array([10.0, 0.0]), D, np.array([0.0, fp]))]
+        r = run(L70, pre, 1, 2.0, 8, 64, overlap=True)
+        assert np.allclose(r["_stalls"], expect, atol=1e-12)
+        r0 = run(L70, pre, 1, 2.0, 8, 64)
+        assert np.allclose(r0["_stalls"], t, rtol=1e-9)       # no overlap: full reload
+
+
+def test_history_predictor_offloads_after_a_long_pause():
+    B = 8 * GB
+    # pauses 10, 10, 0.5: the second and third pauses follow a long one, so the
+    # predictor offloads them at once; the third returns before its copy lands
+    pre = [sess([B] * 4, [1] * 4, [10, 10, 0.005, 0])]
+    r = run(L70, pre, 1, 2.0, 8, 64, predict_thresh=5.0, horizon=40.0)
+    base = run(L70, pre, 1, 2.0, 8, 64, horizon=40.0)
+    assert r["cancelled"] >= 1 and base["cancelled"] == 0
+    assert r["idle_freed_actual"] > base["idle_freed_actual"]

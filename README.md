@@ -152,6 +152,19 @@ also holds DeepSeek-V3 and the workload fixed and stripes each parked latent
 over 1-16 GPUs' links (`stripe`, scatter/gather over NVLink at `gather_gbs`).
 `scripts/fig_policy_placement.py` draws Fig. 2 from its output.
 
+## Objective, overlap and predictor sensitivity
+
+`scripts/review_slo_overlap_predict.py` reports, for every model and seed at
+its C*, the smallest tested per-link bandwidth meeting p99 resume objectives
+of 50, 100, 200 and 500 ms, with serial reloads and with ideal layer-wise
+overlap of a reload with the next step's prefill (`overlap=True`); the link
+utilization of DeepSeek-V3 unstriped (K = 1, at 51.2 and 16 GB/s) and striped
+over eight links at 16 GB/s, also under a shared in-order pool of 64-256 GB/s;
+the median Llama-3.1-70B step and tool pause behind
+the 100 ms objective; and an online
+predictor that offloads at the pause start when the session's previous pause
+exceeded a threshold (`predict_thresh`), falling back to the TTL.
+
 ## Second workload (OpenHands)
 
 `kvpark/openhands.py` parses OpenHands evaluation output (`output.jsonl`):

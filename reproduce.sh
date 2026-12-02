@@ -15,6 +15,7 @@ python scripts/review_cancel_pool.py --traj "$T" --prev "$OUT/results_review.jso
 python scripts/review_sensitivity.py --traj "$T" --prev "$OUT/results_review.json" --out "$OUT"   # link efficiency, setup latency
 python scripts/verify_concurrency.py --traj "$T" --out "$OUT"   # C* search vs exhaustive scan
 python scripts/review_policy_placement.py --traj "$T" --prev "$OUT/results_review.json" --out "$OUT"   # TTL vs oracle, MLA striping
+python scripts/review_slo_overlap_predict.py --traj "$T" --prev "$OUT/results_review.json" --out "$OUT"   # objective, overlap, predictor
 python scripts/fig_policy_placement.py --out "$OUT"           # Fig. 2
 if [ -f "$O" ]; then python scripts/cross_workload.py --traj "$T" --other openhands="$O" --out "$OUT"; fi
 python scripts/make_tables.py --out "$OUT"                     # final Table 2 and Table 3b rows, as printed

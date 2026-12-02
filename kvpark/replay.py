@@ -32,7 +32,17 @@ from .sim import step_seconds
 
 
 def _prep(model: Model, sess, gpus, tpot):
-    return [(model.kv_bytes(s["ctx"]), s["pause"].copy(), step_seconds(model, s, gpus, tpot)) for s in sess]
+    """Per session: KV bytes, pauses, step seconds, and the prefill part of each step."""
+    out = []
+    for s in sess:
+        D = step_seconds(model, s, gpus, tpot)
+        out.append((model.kv_bytes(s["ctx"]), s["pause"].copy(), D, D - s["out"] * tpot))
+    return out
+
+
+def _unpack(t):
+    B, P, D = t[0], t[1], t[2]
+    return B, P, D, (t[3] if len(t) > 3 else np.zeros_like(D))
 
 
 # ---------------------------------------------------------------------------
@@ -85,7 +95,8 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
            pool_reads_only: bool = False, occ_q: float = 99.0, pool_mode: str = "fifo",
            preempt_inflight: bool = True, setup_s: float = 0.0, trace: bool = False,
            stripe: int = 1, gather_gbs: float = 360.0,
-           oracle_thresh: float | None = None, prefetch: bool = False):
+           oracle_thresh: float | None = None, prefetch: bool = False,
+           overlap: bool = False, predict_thresh: float | None = None):
     """pool_gbs: effective bandwidth of the memory pool shared by all links of
     the replica (host DRAM or a CXL expander); None means unlimited.
     pool_mode "fifo": a transfer starts when its link is free and the pool has
@@ -111,13 +122,20 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
     pause: a pause longer than oracle_thresh is offloaded at once, others stay.
     prefetch: (with oracle_thresh) the reload is requested early, at the tool
     return minus its uncontended time, so it lands as the tool returns.
+    overlap: layer-wise pipelining of a reload with the next step's prefill
+    (ideal): the step may start once only its prefill time of the reload
+    remains, so the stall is max(0, reload finish - prefill - tool return).
+    predict_thresh: an online duration predictor that uses the session's
+    previous pause: if it exceeded the threshold, offload at the pause start;
+    otherwise fall back to the TTL.
     Boundary handling: no step starts at or after the horizon, but transfers,
     tool returns and reloads of pauses that began earlier are still simulated,
     so caches parked or in flight at the horizon are counted until it.
     occ_q: occupancy percentile reported as hbm_q_gb (100 = exact maximum).
     budget_gb: per-GPU KV budget, used only to report overflow statistics;
     the replay itself does not block or evict (memory may be overcommitted)."""
-    if (setup_s or stripe > 1 or oracle_thresh is not None) and pool_mode == "fluid":
+    if (setup_s or stripe > 1 or oracle_thresh is not None or overlap
+            or predict_thresh is not None) and pool_mode == "fluid":
         raise ValueError("setup_s, stripe and oracle are supported by the in-order engine only")
     if stripe > 1 and not model.mla_dim:
         raise ValueError("stripe applies to data-parallel (MLA) placement only")
@@ -303,7 +321,7 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
             done = [i for i in active if xfer[i]["L"] <= rr[i] * 1e-6]   # within 1 us
             for i in done:
                 x = xfer[i]; active.discard(i); release_link(x["q"], x["dir"], t)
-                cc = x["c"]; si, k, q = slot[cc]; B, P, D = pre[si]
+                cc = x["c"]; si, k, q = slot[cc]; B, P, D, _ = _unpack(pre[si])
                 pz = pending[cc]
                 if x["dir"] == "d2h":
                     pz["fin"] = t; pz["hstart"] = x["start"]; st["offload"] += live
@@ -320,7 +338,7 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
             continue
 
         si, k, q = slot[c]
-        B, P, D = pre[si]
+        B, P, D, FP = _unpack(pre[si])
         if kind == "start":
             d = D[k]
             hold(ev[q], t, t + d, per_gpu(B[k]))
@@ -336,12 +354,19 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
                 else:
                     slot[c][1] = k + 1
                 push(t + (0 if last else p), c, "start")
-            elif (p <= ttl) if oracle_thresh is None else (p <= oracle_thresh):
-                hold(ev[q], t, t + p, per_gpu(B[k])); idle(t, p, p, per_gpu(B[k]))
-                slot[c][1] = k + 1
-                push(t + p, c, "start")
             else:
-                push(t + (ttl if oracle_thresh is None else 0.0), c, "offload", (t, t + p))
+                if oracle_thresh is not None:
+                    wait = 0.0 if p > oracle_thresh else None
+                elif predict_thresh is not None and k > 0 and P[k - 1] > predict_thresh:
+                    wait = 0.0
+                else:
+                    wait = ttl if p > ttl else None
+                if wait is None:
+                    hold(ev[q], t, t + p, per_gpu(B[k])); idle(t, p, p, per_gpu(B[k]))
+                    slot[c][1] = k + 1
+                    push(t + p, c, "start")
+                    continue
+                push(t + wait, c, "offload", (t, t + p))
                 if fluid:
                     push(t + p, c, "toolret", (t, t + p))
         elif kind == "offload":
@@ -423,11 +448,13 @@ def replay(model: Model, sess, conc: int, ttl: float, gpus: int, bw_gbs: float,
                 helpers_hold(q, rs, gf, B[k] / K)
                 rf = gf
             v = per_gpu(B[k])
-            hold(ev[q], rs, max(rf, tr), v)       # an early (prefetched) reload waits in HBM
+            done = max(rf, tr)
+            if overlap and k + 1 < len(B):        # the next step's prefill overlaps the reload's tail
+                done = max(tr, rf - FP[k + 1])
+            hold(ev[q], rs, done, v)              # an early (prefetched) reload waits in HBM
             if rs < tr:
                 st["idle_held"] += v * (min(rf, tr) - rs) if 0 <= tr else 0.0
             st["moved"] += live * B[k]
-            done = max(rf, tr)
             if 0 <= tr < horizon:
                 st["resume"] += 1; st["stalls"].append(done - tr); st["waits"].append(max(rs - tr, 0.0))
             slot[c][1] = k + 1
